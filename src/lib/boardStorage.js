@@ -1,13 +1,27 @@
 // Workload Board - API-version (Azure VM)
 // Erstatter Supabase. Samme funktioner som før, så App.jsx ikke skal ændres.
 
+import { getIdToken } from "../auth.js";
+
 const API = "/api";
 
-async function request(path, options = {}) {
+// Alle kald til API'et sender Microsoft-login-tokenet med
+async function request(path, options = {}, retry = true) {
+  const token = await getIdToken();
   const res = await fetch(`${API}${path}`, {
-    headers: { "Content-Type": "application/json" },
     ...options,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
   });
+
+  // Udløbet token: hent et nyt og prøv én gang til
+  if (res.status === 401 && retry) {
+    await getIdToken(true);
+    return request(path, options, false);
+  }
+
   if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`);
   return res.json();
 }
