@@ -419,9 +419,9 @@ export default function App() {
                         >
                           <span
                             style={{
-                              fontSize: 20,
+                              fontSize: "clamp(11px, 0.9vw, 20px)",
                               fontWeight: 700,
-                              letterSpacing: 0.5,
+                              letterSpacing: 0,
                               textTransform: "uppercase",
                               color: col.accent,
                             }}
