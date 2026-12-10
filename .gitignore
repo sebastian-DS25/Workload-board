@@ -23,4 +23,3 @@ dist-ssr
 .env
 .env.local
 .env.*.local
-backend/dist
