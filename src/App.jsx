@@ -419,9 +419,9 @@ export default function App() {
                         >
                           <span
                             style={{
-                              fontSize: "clamp(11px, 0.9vw, 20px)",
+                              fontSize: 20,
                               fontWeight: 700,
-                              letterSpacing: 0,
+                              letterSpacing: 0.5,
                               textTransform: "uppercase",
                               color: col.accent,
                             }}
@@ -507,7 +507,7 @@ export default function App() {
                   <th style={{
                     padding: "10px 8px", textAlign: "center", color: t.textFaint,
                     fontSize: 10, letterSpacing: 1.5, textTransform: "uppercase", fontWeight: 600,
-                    borderBottom: `1px solid ${t.border}`, width: 64,
+                    borderBottom: `1px solid ${t.border}`, width: 50,
                   }}>OOO</th>
                 </tr>
               </thead>
@@ -607,7 +607,7 @@ export default function App() {
                           placeholder={canEdit ? "Add a note…" : "—"}
                           rows={2}
                           style={{
-                            width: "100%", resize: canEdit ? "vertical" : "none",
+                            width: "100%", minWidth: 100, maxWidth: 160, resize: canEdit ? "vertical" : "none",
                             background: comments[person] ? t.commentBg : "transparent",
                             border: `1px solid ${comments[person] ? "#3b82f6" : t.border}`,
                             borderRadius: 8, color: t.text, fontSize: 12, fontFamily: "inherit",
@@ -616,7 +616,7 @@ export default function App() {
                           }}
                         />
                       </td>
-                      <td style={{ padding: "6px 4px", textAlign: "center", borderBottom: `1px solid ${t.borderLight}` }}>
+                      <td style={{ padding: "10px 12px", textAlign: "center", borderBottom: `1px solid ${t.borderLight}` }}>
                         <button
                           onClick={() => toggleOoo(person)}
                           disabled={!canEdit}

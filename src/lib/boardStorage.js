@@ -1,102 +1,274 @@
-// Workload Board - API-version (Azure VM)
-// Erstatter Supabase. Samme funktioner som før, så App.jsx ikke skal ændres.
+import { STORAGE_KEY, PEOPLE, CATEGORIES } from "./constants.js";
+import {
+  initAssignments,
+  initComments,
+  initEmailCounts,
+  initOooStatus,
+  defaultBoardPayload,
+  applyParsedState,
+} from "./boardState.js";
+import { supabase, cloudEnabled } from "./supabase.js";
 
-import { getIdToken } from "../auth.js";
+export { cloudEnabled };
 
-const API = "/api";
-
-// Alle kald til API'et sender Microsoft-login-tokenet med
-async function request(path, options = {}, retry = true) {
-  const token = await getIdToken();
-  const res = await fetch(`${API}${path}`, {
-    ...options,
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
-    },
-  });
-
-  // Udløbet token: hent et nyt og prøv én gang til
-  if (res.status === 401 && retry) {
-    await getIdToken(true);
-    return request(path, options, false);
-  }
-
-  if (!res.ok) throw new Error(`API ${res.status}: ${await res.text()}`);
-  return res.json();
-}
-
-export const cloudEnabled = true;
+const META_ID = "default";
 
 export function assignmentId(person, category) {
   return `${person}-${category}`;
 }
 
-// Nulstilling og logning sker nu på serveren
+function rowsToAssignments(rows) {
+  const assignments = initAssignments();
+  for (const row of rows || []) {
+    if (assignments[row.person] && row.category in assignments[row.person]) {
+      assignments[row.person][row.category] = Boolean(row.active);
+    }
+  }
+  return assignments;
+}
+
+function getCurrentWorkdayInfo(now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Copenhagen",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    weekday: "short",
+  }).formatToParts(now);
+
+  const values = Object.fromEntries(
+    parts.map(({ type, value }) => [type, value])
+  );
+
+  return {
+    date: `${values.year}-${values.month}-${values.day}`,
+    isWeekday:
+      values.weekday !== "Sat" &&
+      values.weekday !== "Sun",
+  };
+}
+
+function getNextCoordinator(current, oooStatus) {
+  const index = PEOPLE.indexOf(current);
+  for (let i = 1; i <= PEOPLE.length; i++) {
+    const next = PEOPLE[(index + i) % PEOPLE.length];
+    if (!oooStatus?.[next]) return next;
+  }
+  return current;
+}
+
+// ------------------------------------------------------------
+// Workload-logning
+// ------------------------------------------------------------
+// Oversættelse fra farve til numerisk niveau, så der kan laves
+// statistik på tværs af måneder (1 = grøn, 2 = gul, 3 = rød).
+const LEVEL_FROM_COLOR = { "#22c55e": 1, "#f59e0b": 2, "#ef4444": 3 };
+
+// Gemmer en arbejdsdags workload-niveau + email-counts.
+// Kaldes fra loadBoard() lige INDEN boardet nulstilles, så
+// værdierne hører til den dag der afsluttes - ikke til i dag.
+// Fejler aldrig udadtil: en mislykket log må ikke kunne
+// blokere, at boardet loader om morgenen.
+async function logWorkloadForDate(logDate, color, counts, ooo) {
+  if (!supabase || !logDate) return;
+
+  // Log aldrig weekender - der arbejdes ikke
+  const day = new Date(`${logDate}T12:00:00`).getDay(); // 0 = søn, 6 = lør
+  if (day === 0 || day === 6) return;
+
+  const level = LEVEL_FROM_COLOR[color];
+  if (!level) return;
+
+  const emailCounts = counts || {};
+  const total = Object.values(emailCounts).reduce((a, b) => a + (b || 0), 0);
+
+  // Bemanding: alle der IKKE er markeret out of office
+  const oooStatus = ooo || {};
+  const oooNames = PEOPLE.filter(p => oooStatus[p]);
+
+  const { error } = await supabase.from("workload_log").upsert(
+    {
+      log_date: logDate,
+      level,
+      email_total: total,
+      email_counts: emailCounts,
+      staff_available: PEOPLE.length - oooNames.length,
+      staff_total: PEOPLE.length,
+      ooo_names: oooNames,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "log_date" }
+  );
+
+  if (error) console.error("Workload log failed:", error);
+}
+
+function loadLocal() {
+  try {
+    const stored = localStorage.getItem(STORAGE_KEY);
+    if (stored) return applyParsedState(JSON.parse(stored));
+  } catch { /* use defaults */ }
+  return applyParsedState(defaultBoardPayload());
+}
+
+function saveLocal(payload) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+}
+
 export async function loadBoard() {
-  return request("/board");
+  if (!supabase) return loadLocal();
+
+  const [assignmentsRes, metaRes] = await Promise.all([
+    supabase.from("assignments").select("person, category, active"),
+    supabase
+      .from("board_meta")
+      .select("title, comments, email_counts, ooo_status, workload_color, coordinator, coordinator_date")
+      .eq("id", META_ID)
+      .maybeSingle(),
+  ]);
+
+  if (assignmentsRes.error) throw assignmentsRes.error;
+  if (metaRes.error) throw metaRes.error;
+
+  const {
+  date: today,
+  isWeekday,
+} = getCurrentWorkdayInfo();
+  const oooStatus = metaRes.data?.ooo_status || {};
+  let coordinator = metaRes.data?.coordinator ?? PEOPLE[0];
+  let coordinatorDate = metaRes.data?.coordinator_date ?? "";
+  let assignments = rowsToAssignments(assignmentsRes.data);
+  let emailCounts = { ...initEmailCounts(), ...(metaRes.data?.email_counts || {}) };
+
+  // If the date has changed since last check, rotate coordinator AND reset the board
+  if (isWeekday && coordinatorDate !== today) {
+
+    // Gem den afsluttede dags workload + email-counts FØR nulstilling.
+    // Skal ligge her: metaRes.data rummer stadig de gamle værdier,
+    // og coordinatorDate peger stadig på den dag der afsluttes.
+    await logWorkloadForDate(
+      coordinatorDate,
+      metaRes.data?.workload_color,
+      metaRes.data?.email_counts,
+      metaRes.data?.ooo_status
+    );
+
+    coordinator = getNextCoordinator(coordinator, oooStatus);
+    coordinatorDate = today;
+
+    // Reset all assignments to false
+    assignments = initAssignments();
+    await Promise.all(
+      PEOPLE.flatMap(person =>
+        CATEGORIES.map(cat =>
+          supabase.from("assignments").upsert({
+            id: assignmentId(person, cat),
+            person,
+            category: cat,
+            active: false,
+            updated_at: new Date().toISOString(),
+          })
+        )
+      )
+    );
+
+    // Reset email counts to 0
+    emailCounts = initEmailCounts();
+
+    await supabase.from("board_meta").upsert({
+      id: META_ID,
+      coordinator,
+      coordinator_date: coordinatorDate,
+      email_counts: emailCounts,
+      updated_at: new Date().toISOString(),
+    });
+  }
+
+  return {
+    assignments,
+    title: metaRes.data?.title ?? defaultBoardPayload().title,
+    comments: { ...initComments(), ...(metaRes.data?.comments || {}) },
+    emailCounts,
+    oooStatus,
+    workloadColor: metaRes.data?.workload_color ?? "#ef4444",
+    coordinator,
+  };
 }
 
 export async function upsertAssignment(person, category, active) {
-  await request("/assignments", {
-    method: "PUT",
-    body: JSON.stringify({ person, category, active }),
-  });
+  const id = assignmentId(person, category);
+  const row = {
+    id, person, category, active,
+    updated_at: new Date().toISOString(),
+  };
+
+  if (!supabase) {
+    const state = loadLocal();
+    state.assignments[person][category] = active;
+    saveLocal(state);
+    return;
+  }
+
+  const { error } = await supabase.from("assignments").upsert(row);
+  if (error) throw error;
 }
 
 export async function saveBoardMeta(title, comments, emailCounts, oooStatus, workloadColor, coordinator) {
-  await request("/meta", {
-    method: "PUT",
-    body: JSON.stringify({ title, comments, emailCounts, oooStatus, workloadColor, coordinator }),
-  });
-}
-
-// Erstatter Supabase realtime: spørger serveren hvert 15. sekund
-// og melder KUN det der faktisk har ændret sig. Så bliver en
-// kommentar man er ved at skrive ikke overskrevet.
-const POLL_MS = 15000;
-
-export function subscribeBoard({ onAssignmentChange, onMetaChange }) {
-  let stopped = false;
-  let last = null;
-
-  const metaKey = (s) =>
-    JSON.stringify([s.comments, s.emailCounts, s.oooStatus, s.workloadColor, s.coordinator]);
-
-  async function tick() {
-    try {
-      const state = await loadBoard();
-      if (stopped) return;
-
-      if (last) {
-        for (const [person, cats] of Object.entries(state.assignments)) {
-          for (const [category, active] of Object.entries(cats)) {
-            if (last.assignments?.[person]?.[category] !== active) {
-              onAssignmentChange({ person, category, active });
-            }
-          }
-        }
-        if (metaKey(state) !== last.metaKey) {
-          onMetaChange({
-            comments: state.comments,
-            emailCounts: state.emailCounts,
-            oooStatus: state.oooStatus,
-            workloadColor: state.workloadColor,
-            coordinator: state.coordinator,
-          });
-        }
-      }
-
-      last = { assignments: state.assignments, metaKey: metaKey(state) };
-    } catch (err) {
-      console.error("Poll failed:", err);
-    }
+  if (!supabase) {
+    const state = loadLocal();
+    saveLocal({ ...state, title, comments, emailCounts, oooStatus, workloadColor, coordinator });
+    return;
   }
 
-  tick();
-  const id = setInterval(tick, POLL_MS);
+  const { error } = await supabase.from("board_meta").upsert({
+    id: META_ID,
+    title,
+    comments,
+    email_counts: emailCounts,
+    ooo_status: oooStatus,
+    workload_color: workloadColor,
+    coordinator,
+    updated_at: new Date().toISOString(),
+  });
+
+  if (error) throw error;
+}
+
+export function subscribeBoard({ onAssignmentChange, onMetaChange }) {
+  if (!supabase) return () => {};
+
+  const channel = supabase
+    .channel("workload-board-realtime")
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "assignments" },
+      (payload) => {
+        const row = payload.new ?? payload.old;
+        if (!row?.person || !row?.category) return;
+        onAssignmentChange({
+          person: row.person,
+          category: row.category,
+          active: payload.eventType === "DELETE" ? false : Boolean(payload.new?.active),
+        });
+      }
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "board_meta", filter: `id=eq.${META_ID}` },
+      (payload) => {
+        const meta = payload.new;
+        if (meta) onMetaChange({
+          comments: meta.comments,
+          emailCounts: meta.email_counts,
+          oooStatus: meta.ooo_status,
+          workloadColor: meta.workload_color,
+          coordinator: meta.coordinator,
+        });
+      }
+    )
+    .subscribe();
+
   return () => {
-    stopped = true;
-    clearInterval(id);
+    supabase.removeChannel(channel);
   };
 }

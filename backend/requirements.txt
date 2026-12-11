@@ -1,6 +1,0 @@
-fastapi
-uvicorn[standard]
-gunicorn
-psycopg[binary]
-pyjwt[crypto]
-tzdata
