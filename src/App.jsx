@@ -310,7 +310,7 @@ export default function App() {
       minHeight: "100vh",
       background: t.pageBg,
       fontFamily: "'DM Sans', 'Segoe UI', sans-serif",
-      padding: "10px",
+      padding: "10px", height: "100vh", display: "flex", flexDirection: "column",
       position: "relative",
       boxSizing: "border-box",
       width: "100%",
@@ -331,7 +331,7 @@ export default function App() {
         }}>{toast}</div>
       )}
 
-      <div style={{ position: "relative", zIndex: 1, maxWidth: "100%", margin: "0 auto" }}>
+      <div style={{ position: "relative", zIndex: 1, maxWidth: "100%", margin: "0 auto", width: "100%", flex: 1, display: "flex", flexDirection: "column" }}>
 
         <div style={{ marginBottom: 10 }}>
           {loadError && (
@@ -404,13 +404,13 @@ export default function App() {
 
         <div style={{
           background: t.tableBg,
-          borderRadius: 16,
+          borderRadius: 16, flex: 1, display: "flex", flexDirection: "column",
           border: `1px solid ${t.border}`,
           overflow: "hidden",
           boxShadow: darkMode ? "0 24px 80px rgba(0,0,0,0.5)" : "0 4px 32px rgba(0,0,0,0.08)",
         }}>
-          <div style={{ overflowX: "hidden" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed" }}>
+          <div style={{ overflowX: "hidden", flex: 1 }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed", height: "100%" }}>
               <thead>
                 <tr style={{ background: t.tableHeader }}>
                   <th style={{
