@@ -14,6 +14,6 @@ schema = (Path(__file__).resolve().parent / "schema.sql").read_text(encoding="ut
 
 with psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=10) as conn:
     conn.execute(schema)
-    for table in ("assignments", "board_meta", "workload_log"):
+    for table in ("assignments", "board_meta", "workload_log", "inbox_snapshots"):
         count = conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
         print(f"{table}: OK, {count} rows")

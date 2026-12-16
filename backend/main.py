@@ -308,6 +308,19 @@ def get_stats(request: Request):
         ).fetchall()
 
 
+@api.get("/stats/inboxes")
+def get_inbox_snapshots(request: Request):
+    if not can_view_stats(request):
+        raise HTTPException(403, "No access to statistics")
+    with connect() as conn:
+        return conn.execute(
+            """
+            SELECT log_date, slot, email_counts, staffing, counted
+            FROM inbox_snapshots ORDER BY log_date
+            """
+        ).fetchall()
+
+
 app.include_router(api)
 
 # ------------------------------------------------------------------

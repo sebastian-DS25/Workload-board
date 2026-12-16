@@ -7,7 +7,8 @@ Moves the data from Supabase to the Azure database. Run once, at the switch.
      select json_build_object(
        'board_meta',   (select json_agg(t) from public.board_meta t),
        'assignments',  (select json_agg(t) from public.assignments t),
-       'workload_log', (select json_agg(t) from public.workload_log t)
+       'workload_log', (select json_agg(t) from public.workload_log t),
+       'inbox_snapshots', (select json_agg(t) from public.inbox_snapshots t)
      );
 
 3. Upload export.json to /home in the App Service, and run in its SSH window:
@@ -28,7 +29,7 @@ import psycopg
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-# table -> (key, columns)
+# table -> (key columns, columns)
 TABLES = {
     "board_meta": ("id", [
         "id", "title", "comments", "email_counts", "ooo_status", "planned_ooo",
@@ -37,21 +38,24 @@ TABLES = {
     "workload_log": ("log_date", [
         "log_date", "level", "email_total", "email_counts",
         "staff_available", "staff_total", "ooo_names", "updated_at"]),
+    "inbox_snapshots": ("log_date, slot", [
+        "log_date", "slot", "email_counts", "staffing", "counted", "updated_at"]),
 }
 
 
 def import_data(conn, data):
     for table, (key, columns) in TABLES.items():
+        keys = key.split(", ")
         query = sql.SQL(
             "INSERT INTO {table} ({cols}) VALUES ({values}) ON CONFLICT ({key}) DO UPDATE SET {updates}"
         ).format(
             table=sql.Identifier(table),
             cols=sql.SQL(", ").join(map(sql.Identifier, columns)),
             values=sql.SQL(", ").join(sql.Placeholder() * len(columns)),
-            key=sql.Identifier(key),
+            key=sql.SQL(", ").join(map(sql.Identifier, keys)),
             updates=sql.SQL(", ").join(
                 sql.SQL("{c} = EXCLUDED.{c}").format(c=sql.Identifier(c))
-                for c in columns if c != key),
+                for c in columns if c not in keys),
         )
         rows = data[table] or []
         for row in rows:

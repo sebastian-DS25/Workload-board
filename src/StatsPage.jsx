@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { loadWorkloadLog } from "./lib/statsStorage.js";
+import { loadInboxSnapshots, loadWorkloadLog } from "./lib/statsStorage.js";
 import {
   emailTotal, emailsByInbox, filterByDays, groupByPeriod, redShareByStaffing, summarize,
 } from "./lib/stats.js";
+import StaffingCard from "./StaffingCard.jsx";
 import "./stats.css";
 
 const RANGES = [
@@ -103,6 +104,8 @@ function BarChart({ rows, max }) {
 export default function StatsPage({ darkMode, onBack }) {
   const [log, setLog] = useState(null);
   const [error, setError] = useState(false);
+  const [snapshots, setSnapshots] = useState(null);
+  const [snapshotError, setSnapshotError] = useState(false);
   const [range, setRange] = useState(RANGES[1]);
 
   useEffect(() => {
@@ -112,6 +115,13 @@ export default function StatsPage({ darkMode, onBack }) {
       .catch(err => {
         console.error(err);
         if (!cancelled) setError(true);
+      });
+    // For sig selv, så en fejl her ikke skjuler resten af siden
+    loadInboxSnapshots()
+      .then(rows => { if (!cancelled) setSnapshots(rows); })
+      .catch(err => {
+        console.error(err);
+        if (!cancelled) setSnapshotError(true);
       });
     return () => { cancelled = true; };
   }, []);
@@ -127,6 +137,8 @@ export default function StatsPage({ darkMode, onBack }) {
       staffing: redShareByStaffing(rows),
     };
   }, [log, range]);
+
+  const today = todayInCopenhagen();
 
   return (
     <main className={`stats-page ${darkMode ? "dark" : "light"}`}>
@@ -147,6 +159,12 @@ export default function StatsPage({ darkMode, onBack }) {
           </button>
         ))}
       </div>
+
+      <StaffingCard
+        rows={snapshots && filterByDays(snapshots, range.days, today)}
+        today={today}
+        error={snapshotError}
+      />
 
       {error && <p role="alert">Could not load the statistics. Go back and try again.</p>}
       {!error && !data && <p>Loading…</p>}
@@ -188,7 +206,7 @@ function Charts({ rows, summary, periods, inboxes, staffing, unit }) {
           />
         </Card>
 
-        <Card title={`Emails per day, by ${unit}`} note="Average of the counts on the board, not emails received">
+        <Card title={`Emails per day, by ${unit}`} note="Average of the last count each day, not emails received">
           <ColumnChart
             label={`Emails per day, by ${unit}`}
             columns={periods.map(period => ({

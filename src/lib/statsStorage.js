@@ -15,3 +15,8 @@ export async function canViewStats() {
 export async function loadWorkloadLog() {
   return request("/stats");
 }
+
+// Optællinger kl. 9 og 12:15 med antal personer pr. indbakke, uden navne
+export async function loadInboxSnapshots() {
+  return request("/stats/inboxes");
+}
