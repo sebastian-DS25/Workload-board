@@ -1,7 +1,7 @@
 """
 Moves the data from Supabase to the Azure database. Run once, at the switch.
 
-1. Run backend/schema.sql in the Azure database.
+1. Create the tables with setup_db.py.
 2. Run this in Supabase (SQL Editor) and save the result as export.json:
 
      select json_build_object(
@@ -10,7 +10,10 @@ Moves the data from Supabase to the Azure database. Run once, at the switch.
        'workload_log', (select json_agg(t) from public.workload_log t)
      );
 
-3. DATABASE_URL=... python import_supabase.py export.json
+3. Upload export.json to /home in the App Service, and run in its SSH window:
+
+     python backend/import_supabase.py /home/export.json
+     rm /home/export.json
 
 Rows that already exist in Azure (same id or same date) are replaced by the
 rows from Supabase. Everything happens in one transaction: all or nothing.

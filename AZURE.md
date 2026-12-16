@@ -20,6 +20,29 @@ I Entra ID skal *Assignment required* være slået til og teamets gruppe tildelt
 API'et tjekker, at loginet er ægte, men det er Entra, der afgør, hvem der må
 logge ind. Appens adresse skal være registreret som redirect URI (type SPA).
 
+## Opsætning af appen
+
+| Hvor | Værdi |
+|---|---|
+| Runtime | Python 3.12, Linux |
+| Startup command | `python -m uvicorn main:app --app-dir backend --host 0.0.0.0 --port 8000` |
+| `SCM_DO_BUILD_DURING_DEPLOYMENT` | `true` (installerer `requirements.txt`) |
+| Health check path | `/api/health` (slå den først til, når databasen er sat op) |
+| Authentication (Easy Auth) | Slået fra. Appen håndterer selv Microsoft-loginet |
+
+App registration i Entra: *Authentication → Single-page application* med appens
+adresse uden skråstreg til sidst. Tilladelser: `User.Read`, `openid`, `profile`.
+
+## Læg appen op
+
+Fra en pc, der kan nå appens `.scm.`-adresse:
+
+1. Kør `powershell -ExecutionPolicy Bypass -File .\build_deploy.ps1`.
+2. Åbn `C:\workload-deploy` i VS Code, højreklik på appen i Azure-udvidelsen,
+   og vælg *Deploy to Web App*.
+3. Første gang: åbn appens SSH-vindue i portalen, og kør
+   `python backend/setup_db.py`. Det opretter tabellerne.
+
 ## Byg frontend
 
 `backend/dist` er den byggede frontend og skal opdateres efter ændringer i `src`:
@@ -32,8 +55,8 @@ npm install && npm run build && rm -rf backend/dist && cp -R dist backend/dist
 
 Gør det uden for arbejdstid, så ingen skriver i det gamle board imens.
 
-1. Kør `backend/schema.sql` i Azure-databasen.
-2. Læg appen op, og test login, board og statistik.
+1. Læg appen op, og opret tabellerne som beskrevet ovenfor.
+2. Test login, board og statistik.
 3. Eksportér fra Supabase, og importér som beskrevet øverst i
    `backend/import_supabase.py`. Testdata med samme dato eller id overskrives.
    Andre testdage i `workload_log` skal slettes først.
