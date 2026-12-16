@@ -1,13 +1,16 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { PEOPLE, CATEGORIES, CATEGORY_COLORS } from "./lib/constants.js";
-import { applyParsedState, initComments, initEmailCounts, initOooStatus } from "./lib/boardState.js";
+import { initAssignments, initComments, initEmailCounts, initOooStatus } from "./lib/boardState.js";
 import { getAccessMode } from "./lib/access.js";
 import {
   loadBoard,
   upsertAssignment,
-  saveBoardMeta,
+  saveMeta,
+  saveMetaEntry,
   subscribeBoard,
 } from "./lib/boardStorage.js";
+import { canViewStats } from "./lib/statsStorage.js";
+import StatsPage from "./StatsPage.jsx";
 
 export default function App() {
   const { canEdit } = getAccessMode();
@@ -22,7 +25,13 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const [workloadColor, setWorkloadColor] = useState("#ef4444");
   const [darkMode, setDarkMode] = useState(true);
-  const savingRef = useRef(false);
+  const [statsAllowed, setStatsAllowed] = useState(false);
+  const [showStats, setShowStats] = useState(false);
+  // Lokale ændringer, som data udefra ikke må overskrive:
+  // felter under redigering og ændringer, der er ved at blive gemt.
+  const editingRef = useRef(new Set());
+  const pendingRef = useRef(new Map());
+  const changeCountRef = useRef(0);
 
   const t = darkMode ? {
     pageBg: "linear-gradient(135deg, #0f172a 0%, #1e293b 50%, #0f172a 100%)",
@@ -82,173 +91,180 @@ export default function App() {
     toggleText: "#334155",
   };
 
-  const applyState = useCallback((state) => {
-    setAssignments(state.assignments);
-    setComments(state.comments);
-    setEmailCounts(state.emailCounts || {});
-    setOooStatus(state.oooStatus || {});
-    if (state.workloadColor) setWorkloadColor(state.workloadColor);
-    if (state.coordinator) setCoordinator(state.coordinator);
-  }, []);
+  const isLocal = useCallback(
+    key => editingRef.current.has(key) || pendingRef.current.has(key),
+    []
+  );
+
+  const applyMeta = useCallback((meta) => {
+    // Behold den lokale værdi for de nøgler, brugeren er ved at ændre
+    const localKeys = new Set([...editingRef.current, ...pendingRef.current.keys()]);
+    const merge = (field, defaults, incoming) => prev => {
+      const next = { ...defaults, ...incoming };
+      for (const key of Object.keys(prev || {})) {
+        if (localKeys.has(`${field}:${key}`)) next[key] = prev[key];
+      }
+      return next;
+    };
+    if (meta.comments) setComments(merge("comments", initComments(), meta.comments));
+    if (meta.emailCounts) setEmailCounts(merge("emailCounts", initEmailCounts(), meta.emailCounts));
+    if (meta.oooStatus) setOooStatus(merge("oooStatus", initOooStatus(), meta.oooStatus));
+    if (meta.workloadColor && !isLocal("workloadColor")) setWorkloadColor(meta.workloadColor);
+    if (meta.coordinator && !isLocal("coordinator")) setCoordinator(meta.coordinator);
+  }, [isLocal]);
 
   useEffect(() => {
+    let cancelled = false;
+    let ready = false;
+    let timer;
     let unsubscribe = () => {};
-    async function init() {
+
+    async function refresh() {
+      const changesBefore = changeCountRef.current;
       try {
         const state = await loadBoard();
-        applyState(state);
-        setLoadError(null);
-        unsubscribe = subscribeBoard({
-          onAssignmentChange: ({ person, category, active }) => {
-            if (savingRef.current) return;
-            setAssignments(prev => ({
-              ...prev,
-              [person]: { ...prev[person], [category]: active },
-            }));
-          },
-          onMetaChange: ({ comments: c, emailCounts: ec, oooStatus: oos, workloadColor: wc, coordinator: co }) => {
-            if (savingRef.current) return;
-            setComments({ ...initComments(), ...(c || {}) });
-            setEmailCounts({ ...initEmailCounts(), ...(ec || {}) });
-            setOooStatus({ ...initOooStatus(), ...(oos || {}) });
-            if (wc) setWorkloadColor(wc);
-            if (co) setCoordinator(co);
-          },
-        });
+        if (cancelled) return;
+        // Er der ændret noget imens, kan svaret være forældet. Vent til næste gang.
+        if (!ready || (changesBefore === changeCountRef.current && pendingRef.current.size === 0)) {
+          setAssignments(state.assignments);
+          applyMeta(state);
+        }
+        if (!ready) {
+          ready = true;
+          setLoadError(null);
+          setLoaded(true);
+          unsubscribe = subscribeBoard({
+            onAssignmentChange: ({ person, category, active }) => {
+              if (isLocal(`cell:${person}-${category}`)) return;
+              setAssignments(prev => ({
+                ...prev,
+                [person]: { ...prev[person], [category]: active },
+              }));
+            },
+            onMetaChange: applyMeta,
+          });
+        }
       } catch (err) {
         console.error(err);
-        setLoadError("Could not load the shared board. Check your connection and refresh.");
-        applyState(applyParsedState(null));
-      } finally {
-        setLoaded(true);
+        if (cancelled) return;
+        // Vis aldrig et tomt board: det ville kunne gemmes oven i det rigtige
+        if (!ready) setLoadError("Could not load the shared board. Retrying automatically…");
       }
+      timer = setTimeout(refresh, ready ? 5 * 60 * 1000 : 15 * 1000);
     }
-    init();
-    const interval = setInterval(() => {
-      loadBoard().then(applyState).catch(console.error);
-    }, 5 * 60 * 1000);
+    refresh();
 
     return () => {
+      cancelled = true;
+      clearTimeout(timer);
       unsubscribe();
-      clearInterval(interval);
     };
-  }, [applyState]);
+  }, [applyMeta, isLocal]);
+
+  useEffect(() => {
+    canViewStats().then(setStatsAllowed);
+  }, []);
 
   function showToast(msg) {
     setToast(msg);
     setTimeout(() => setToast(null), 2200);
   }
 
-  async function saveMeta(commentsData, toastMsg = "Saved ✓") {
-    if (!canEdit) return;
-    savingRef.current = true;
+  // Kører en lagring og beskytter nøglen mod data udefra imens.
+  // Returnerer true, hvis det lykkedes.
+  async function persist(key, save) {
+    const pending = pendingRef.current;
+    changeCountRef.current += 1;
+    pending.set(key, (pending.get(key) || 0) + 1);
     try {
-      await saveBoardMeta("Inside Sales · Aalborg", commentsData, emailCounts, oooStatus, workloadColor, coordinator);
-      showToast(toastMsg);
+      await save();
+      return true;
     } catch (err) {
       console.error(err);
       showToast("Save failed — try again");
+      return false;
     } finally {
-      savingRef.current = false;
+      const left = pending.get(key) - 1;
+      if (left > 0) pending.set(key, left);
+      else pending.delete(key);
     }
   }
 
   async function toggle(person, cat) {
     if (!canEdit) return;
     const active = !assignments[person][cat];
-    setAssignments(prev => ({
+    const setCell = value => setAssignments(prev => ({
       ...prev,
-      [person]: { ...prev[person], [cat]: active },
+      [person]: { ...prev[person], [cat]: value },
     }));
-    savingRef.current = true;
-    try {
-      await upsertAssignment(person, cat, active);
-    } catch (err) {
-      console.error(err);
-      setAssignments(prev => ({
-        ...prev,
-        [person]: { ...prev[person], [cat]: !active },
-      }));
-      showToast("Save failed — try again");
-    } finally {
-      savingRef.current = false;
-    }
+    setCell(active);
+    const ok = await persist(`cell:${person}-${cat}`, () => upsertAssignment(person, cat, active));
+    if (!ok) setCell(!active);
   }
 
   function updateComment(person, text) {
     if (!canEdit) return;
-    setComments({ ...comments, [person]: text });
-  }
-
-  function saveComment() {
-    if (!canEdit) return;
-    saveMeta(comments);
+    editingRef.current.add(`comments:${person}`);
+    setComments(prev => ({ ...prev, [person]: text }));
   }
 
   function updateEmailCount(cat, value) {
     if (!canEdit) return;
+    editingRef.current.add(`emailCounts:${cat}`);
     const num = Math.max(0, parseInt(value) || 0);
     setEmailCounts(prev => ({ ...prev, [cat]: num }));
   }
 
-  async function saveEmailCounts(newCounts) {
-    if (!canEdit) return;
-    try {
-      await saveBoardMeta("Inside Sales · Aalborg", comments, newCounts, oooStatus, workloadColor, coordinator);
-    } catch (err) {
-      showToast("Save failed — try again");
-    }
+  // Gemmer et tekst- eller talfelt, når man forlader det, hvis det er ændret.
+  // Fejler det, beholdes teksten, og der prøves igen næste gang feltet forlades.
+  async function saveField(field, key, value) {
+    const id = `${field}:${key}`;
+    if (!canEdit || !editingRef.current.has(id)) return;
+    editingRef.current.delete(id);
+    const ok = await persist(id, () => saveMetaEntry(field, key, value));
+    if (!ok) editingRef.current.add(id);
+    else if (field === "comments") showToast("Saved ✓");
   }
 
   async function toggleOoo(person) {
     if (!canEdit) return;
-    const newOoo = { ...oooStatus, [person]: !oooStatus[person] };
-    setOooStatus(newOoo);
-    try {
-      await saveBoardMeta("Inside Sales · Aalborg", comments, emailCounts, newOoo, workloadColor, coordinator);
-    } catch (err) {
-      setOooStatus(oooStatus);
-      showToast("Save failed — try again");
-    }
+    const before = Boolean(oooStatus[person]);
+    setOooStatus(prev => ({ ...prev, [person]: !before }));
+    const ok = await persist(`oooStatus:${person}`, () => saveMetaEntry("oooStatus", person, !before));
+    if (!ok) setOooStatus(prev => ({ ...prev, [person]: before }));
   }
 
   async function cycleWorkload() {
-    const next = workloadColor === "#22c55e" ? "#f59e0b" : workloadColor === "#f59e0b" ? "#ef4444" : "#22c55e";
+    if (!canEdit) return;
+    const before = workloadColor;
+    const next = before === "#22c55e" ? "#f59e0b" : before === "#f59e0b" ? "#ef4444" : "#22c55e";
     setWorkloadColor(next);
-    try {
-      await saveBoardMeta("Inside Sales · Aalborg", comments, emailCounts, oooStatus, next, coordinator);
-    } catch (err) {
-      showToast("Save failed — try again");
-    }
+    const ok = await persist("workloadColor", () => saveMeta({ workloadColor: next }));
+    if (!ok) setWorkloadColor(before);
   }
 
   // Ticket Filtering: gemmes som et ekstra felt i emailCounts, så alle ser det samme.
   // Når boardet nulstilles om morgenen, nulstilles emailCounts, og knappen bliver rød igen.
   async function toggleTicketFiltering() {
     if (!canEdit) return;
-    const newCounts = { ...emailCounts, ticketFiltering: emailCounts.ticketFiltering === 1 ? 0 : 1 };
-    setEmailCounts(newCounts);
-    try {
-      await saveBoardMeta("Inside Sales · Aalborg", comments, newCounts, oooStatus, workloadColor, coordinator);
-    } catch (err) {
-      setEmailCounts(emailCounts);
-      showToast("Save failed — try again");
-    }
+    const before = emailCounts.ticketFiltering === 1 ? 1 : 0;
+    const next = before ? 0 : 1;
+    setEmailCounts(prev => ({ ...prev, ticketFiltering: next }));
+    const ok = await persist("emailCounts:ticketFiltering", () => saveMetaEntry("emailCounts", "ticketFiltering", next));
+    if (!ok) setEmailCounts(prev => ({ ...prev, ticketFiltering: before }));
   }
 
   async function passCoordinator() {
     if (!canEdit) return;
-    const index = PEOPLE.indexOf(coordinator);
+    const before = coordinator;
+    const index = PEOPLE.indexOf(before);
     for (let i = 1; i <= PEOPLE.length; i++) {
       const next = PEOPLE[(index + i) % PEOPLE.length];
       if (!oooStatus[next]) {
         setCoordinator(next);
-        try {
-          await saveBoardMeta("Inside Sales · Aalborg", comments, emailCounts, oooStatus, workloadColor, next);
-          showToast(`⭐ Coordinator passed to ${next}`);
-        } catch (err) {
-          showToast("Save failed — try again");
-        }
+        const ok = await persist("coordinator", () => saveMeta({ coordinator: next }));
+        if (ok) showToast(`⭐ Coordinator passed to ${next}`);
+        else setCoordinator(before);
         return;
       }
     }
@@ -256,24 +272,15 @@ export default function App() {
   }
 
   async function resetBoard() {
+    if (!canEdit) return;
     if (!window.confirm("Reset all assignments and email counts? Comments and OOO status will be kept.")) return;
-    const fresh = {};
-    for (const person of PEOPLE) {
-      fresh[person] = {};
-      for (const cat of CATEGORIES) {
-        fresh[person][cat] = false;
-      }
-    }
-    setAssignments(fresh);
-    const freshCounts = {};
-    for (const cat of CATEGORIES) freshCounts[cat] = 0;
-    setEmailCounts(freshCounts);
-    for (const person of PEOPLE) {
-      for (const cat of CATEGORIES) {
-        await upsertAssignment(person, cat, false);
-      }
-    }
-    await saveBoardMeta("Inside Sales · Aalborg", comments, freshCounts, oooStatus, workloadColor, coordinator);
+    const ok = await persist("reset", async () => {
+      await Promise.all(PEOPLE.flatMap(person => CATEGORIES.map(cat => upsertAssignment(person, cat, false))));
+      await saveMeta({ emailCounts: initEmailCounts() });
+    });
+    if (!ok) return;
+    setAssignments(initAssignments());
+    setEmailCounts(initEmailCounts());
     showToast("Board reset ✓");
   }
 
@@ -288,9 +295,13 @@ export default function App() {
   if (!loaded) {
     return (
       <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: darkMode ? "#0f172a" : "#f1f5f9" }}>
-        <div style={{ color: "#94a3b8", fontFamily: "monospace", fontSize: 14, letterSpacing: 3 }}>LOADING…</div>
+        <div style={{ color: "#94a3b8", fontFamily: "monospace", fontSize: 14, letterSpacing: loadError ? 0 : 3 }}>{loadError || "LOADING…"}</div>
       </div>
     );
+  }
+
+  if (showStats && statsAllowed) {
+    return <StatsPage darkMode={darkMode} onBack={() => setShowStats(false)} />;
   }
 
   // Kun de rigtige kategorier tælles med, ikke ticketFiltering
@@ -334,17 +345,14 @@ export default function App() {
       <div style={{ position: "relative", zIndex: 1, maxWidth: "100%", margin: "0 auto", width: "100%", flex: 1, display: "flex", flexDirection: "column" }}>
 
         <div style={{ marginBottom: 10 }}>
-          {loadError && (
-            <p style={{ color: "#fca5a5", fontSize: 12, margin: "0 0 12px 0" }}>{loadError}</p>
-          )}
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
 
             {/* VENSTRE: Workload, Pass Coord og Ticket Filtering */}
             <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
               <div
                 onClick={cycleWorkload}
-                title="Click to change workload status"
-                style={{ ...btn, gap: 10, background: workloadColor, color: "#fff", boxShadow: `0 0 12px ${workloadColor}80` }}
+                title={canEdit ? "Click to change workload status" : "Workload status"}
+                style={{ ...btn, cursor: canEdit ? "pointer" : "default", gap: 10, background: workloadColor, color: "#fff", boxShadow: `0 0 12px ${workloadColor}80` }}
               >
                 Workload
               </div>
@@ -384,13 +392,24 @@ export default function App() {
                   {totalEmails} emails
                 </span>
               </div>
-              <div
-                onClick={resetBoard}
-                title="Reset all assignments and email counts"
-                style={{ ...btn, background: t.badgeBg, border: `1px solid ${t.border}`, color: t.badgeText }}
-              >
-                🔄 Reset
-              </div>
+              {statsAllowed && (
+                <button
+                  type="button"
+                  onClick={() => setShowStats(true)}
+                  style={{ ...btn, fontFamily: "inherit", background: t.badgeBg, border: `1px solid ${t.border}`, color: t.badgeText }}
+                >
+                  📊 Statistics
+                </button>
+              )}
+              {canEdit && (
+                <div
+                  onClick={resetBoard}
+                  title="Reset all assignments and email counts"
+                  style={{ ...btn, background: t.badgeBg, border: `1px solid ${t.border}`, color: t.badgeText }}
+                >
+                  🔄 Reset
+                </div>
+              )}
               <div
                 onClick={() => setDarkMode(prev => !prev)}
                 title="Toggle light/dark mode"
@@ -437,10 +456,7 @@ export default function App() {
                             value={emailCounts[cat] ?? 0}
                             onFocus={(event) => event.target.select()}
                             onChange={e => updateEmailCount(cat, e.target.value)}
-                            onBlur={e => {
-                              const newCounts = { ...emailCounts, [cat]: Math.max(0, parseInt(e.target.value) || 0) };
-                              saveEmailCounts(newCounts);
-                            }}
+                            onBlur={e => saveField("emailCounts", cat, Math.max(0, parseInt(e.target.value) || 0))}
                             readOnly={!canEdit}
                             title={canEdit ? "Emails in this inbox" : undefined}
                             style={{
@@ -567,7 +583,7 @@ export default function App() {
                         <textarea
                           value={comments[person] || ""}
                           onChange={e => updateComment(person, e.target.value)}
-                          onBlur={() => saveComment()}
+                          onBlur={e => saveField("comments", person, e.target.value)}
                           readOnly={!canEdit}
                           placeholder={canEdit ? "Add a note…" : "—"}
                           rows={1}

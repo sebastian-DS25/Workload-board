@@ -82,6 +82,13 @@ create table if not exists public.workload_log (
   changed_by       text
 );
 
+-- Bemanding, tilføjet efter første version.
+-- Skrives af logWorkloadForDate() i boardStorage.js.
+alter table public.workload_log
+  add column if not exists staff_available integer,
+  add column if not exists staff_total     integer,
+  add column if not exists ooo_names       jsonb;
+
 -- Én række pr. dag. Upserten i logWorkloadForDate bygger på
 -- denne constraint (onConflict: "log_date").
 create unique index if not exists workload_log_date_key
@@ -112,7 +119,8 @@ create index if not exists workload_log_changed_at_idx
 -- er mails allerede ryddet og tælles ikke med. Brug den ikke
 -- som volumen-tal uden Exchange-statistik ved siden af.
 
-create or replace view public.workload_monthly as
+create or replace view public.workload_monthly
+  with (security_invoker = true) as
 select
   to_char(log_date, 'YYYY-MM')                                  as maaned,
   count(*)                                                      as loggede_dage,
@@ -165,21 +173,11 @@ create policy "board_meta_select" on public.board_meta for select using (true);
 create policy "board_meta_insert" on public.board_meta for insert with check (true);
 create policy "board_meta_update" on public.board_meta for update using (true);
 
--- --- workload_log (kræver login) ----------------------------
--- Strammere end de to ovenfor: kun indloggede brugere.
--- update er nødvendig, fordi logningen er en upsert på log_date.
+-- --- workload_log -------------------------------------------
+-- Adgangen ligger i stats_access.sql, som SKAL køres efter denne
+-- fil. Uden den kan ingen læse eller skrive loggen i en ny database.
 -- Der er bevidst INGEN delete-policy — historik må ikke slettes
 -- fra appen.
-drop policy if exists "workload_log_select" on public.workload_log;
-drop policy if exists "workload_log_insert" on public.workload_log;
-drop policy if exists "workload_log_update" on public.workload_log;
-
-create policy "workload_log_select" on public.workload_log
-  for select using (auth.role() = 'authenticated');
-create policy "workload_log_insert" on public.workload_log
-  for insert with check (auth.role() = 'authenticated');
-create policy "workload_log_update" on public.workload_log
-  for update using (auth.role() = 'authenticated');
 
 
 -- ============================================================

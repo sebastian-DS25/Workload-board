@@ -80,14 +80,17 @@ async function logWorkloadForDate(logDate, color, counts, ooo) {
   if (!level) return;
 
   const emailCounts = counts || {};
-  const total = Object.values(emailCounts).reduce((a, b) => a + (b || 0), 0);
+  // Kun rigtige kategorier: emailCounts rummer også ticketFiltering-flaget
+  const total = CATEGORIES.reduce((sum, cat) => sum + (emailCounts[cat] || 0), 0);
 
   // Bemanding: alle der IKKE er markeret out of office
   const oooStatus = ooo || {};
   const oooNames = PEOPLE.filter(p => oooStatus[p]);
 
-  const { error } = await supabase.from("workload_log").upsert(
-    {
+  // Gennem en databasefunktion, fordi de fleste brugere ikke har
+  // adgang til selve loggen (se supabase/stats_access.sql)
+  const { error } = await supabase.rpc("log_workload", {
+    entry: {
       log_date: logDate,
       level,
       email_total: total,
@@ -95,10 +98,8 @@ async function logWorkloadForDate(logDate, color, counts, ooo) {
       staff_available: PEOPLE.length - oooNames.length,
       staff_total: PEOPLE.length,
       ooo_names: oooNames,
-      updated_at: new Date().toISOString(),
     },
-    { onConflict: "log_date" }
-  );
+  });
 
   if (error) console.error("Workload log failed:", error);
 }
@@ -213,25 +214,62 @@ export async function upsertAssignment(person, category, active) {
   if (error) throw error;
 }
 
-export async function saveBoardMeta(title, comments, emailCounts, oooStatus, workloadColor, coordinator) {
-  if (!supabase) {
-    const state = loadLocal();
-    saveLocal({ ...state, title, comments, emailCounts, oooStatus, workloadColor, coordinator });
-    return;
+// Felter i appens state -> kolonner i board_meta
+const META_COLUMNS = {
+  comments: "comments",
+  emailCounts: "email_counts",
+  oooStatus: "ooo_status",
+  workloadColor: "workload_color",
+  coordinator: "coordinator",
+};
+
+// Gemmer ét ad gangen, så to hurtige klik i samme browser ikke
+// læser den samme gamle værdi og overskriver hinanden.
+let metaQueue = Promise.resolve();
+function enqueueMeta(task) {
+  const result = metaQueue.then(task);
+  metaQueue = result.catch(() => {});
+  return result;
+}
+
+async function writeMeta(patch) {
+  const row = { id: META_ID, updated_at: new Date().toISOString() };
+  for (const [field, value] of Object.entries(patch)) {
+    row[META_COLUMNS[field]] = value;
   }
-
-  const { error } = await supabase.from("board_meta").upsert({
-    id: META_ID,
-    title,
-    comments,
-    email_counts: emailCounts,
-    ooo_status: oooStatus,
-    workload_color: workloadColor,
-    coordinator,
-    updated_at: new Date().toISOString(),
-  });
-
+  const { error } = await supabase.from("board_meta").upsert(row);
   if (error) throw error;
+}
+
+// Gemmer KUN de felter der er med i patch, fx { coordinator: "Claus" }.
+export function saveMeta(patch) {
+  return enqueueMeta(async () => {
+    if (!supabase) {
+      saveLocal({ ...loadLocal(), ...patch });
+      return;
+    }
+    await writeMeta(patch);
+  });
+}
+
+// Gemmer én værdi i comments, emailCounts eller oooStatus. Henter den
+// nyeste version først, så kollegers ændringer ikke overskrives.
+export function saveMetaEntry(field, key, value) {
+  return enqueueMeta(async () => {
+    if (!supabase) {
+      const state = loadLocal();
+      saveLocal({ ...state, [field]: { ...state[field], [key]: value } });
+      return;
+    }
+    const column = META_COLUMNS[field];
+    const { data, error } = await supabase
+      .from("board_meta")
+      .select(column)
+      .eq("id", META_ID)
+      .maybeSingle();
+    if (error) throw error;
+    await writeMeta({ [field]: { ...(data?.[column] || {}), [key]: value } });
+  });
 }
 
 export function subscribeBoard({ onAssignmentChange, onMetaChange }) {
