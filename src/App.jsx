@@ -7,6 +7,7 @@ import {
   upsertAssignment,
   saveMeta,
   saveMetaEntry,
+  resetAll,
   subscribeBoard,
 } from "./lib/boardStorage.js";
 import { canViewStats } from "./lib/statsStorage.js";
@@ -296,10 +297,7 @@ export default function App() {
   async function resetBoard() {
     if (!canEdit) return;
     if (!window.confirm("Reset all assignments and email counts? Comments and OOO status will be kept.")) return;
-    const ok = await persist("reset", async () => {
-      await Promise.all(PEOPLE.flatMap(person => CATEGORIES.map(cat => upsertAssignment(person, cat, false))));
-      await saveMeta({ emailCounts: initEmailCounts() });
-    });
+    const ok = await persist("reset", resetAll);
     if (!ok) return;
     setAssignments(initAssignments());
     setEmailCounts(initEmailCounts());

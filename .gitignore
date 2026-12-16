@@ -8,7 +8,7 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
-dist
+/dist
 dist-ssr
 *.local
 .npm-cache
@@ -23,3 +23,6 @@ dist-ssr
 .env
 .env.local
 .env.*.local
+
+# Data exported from Supabase: contains names and absence
+export*.json
