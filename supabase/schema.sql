@@ -145,34 +145,14 @@ order by 1 desc;
 -- er Supabase Auth. I Azure håndteres adgang i stedet via
 -- Entra ID og et API-lag foran databasen.
 --
--- ADVARSEL om de nuværende policies på assignments og
--- board_meta: de bruger "using (true)", altså helt åben læse-
--- og skriveadgang for alle med anon-nøglen — også udenom
--- login-skærmen i AuthGate.jsx. Det bør strammes op, og skal
--- under alle omstændigheder løses ved Azure-flytningen.
+-- Adgangen til assignments og board_meta ligger i board_access.sql,
+-- og adgangen til workload_log i stats_access.sql. Begge SKAL køres
+-- efter denne fil. Indtil da er tabellerne lukket for alle.
 -- ------------------------------------------------------------
 
 alter table public.assignments  enable row level security;
 alter table public.board_meta   enable row level security;
 alter table public.workload_log enable row level security;
-
--- --- assignments (åbne — se advarsel ovenfor) ---------------
-drop policy if exists "assignments_select" on public.assignments;
-drop policy if exists "assignments_insert" on public.assignments;
-drop policy if exists "assignments_update" on public.assignments;
-
-create policy "assignments_select" on public.assignments for select using (true);
-create policy "assignments_insert" on public.assignments for insert with check (true);
-create policy "assignments_update" on public.assignments for update using (true);
-
--- --- board_meta (åbne — se advarsel ovenfor) ----------------
-drop policy if exists "board_meta_select" on public.board_meta;
-drop policy if exists "board_meta_insert" on public.board_meta;
-drop policy if exists "board_meta_update" on public.board_meta;
-
-create policy "board_meta_select" on public.board_meta for select using (true);
-create policy "board_meta_insert" on public.board_meta for insert with check (true);
-create policy "board_meta_update" on public.board_meta for update using (true);
 
 -- --- workload_log -------------------------------------------
 -- Adgangen ligger i stats_access.sql, som SKAL køres efter denne
