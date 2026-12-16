@@ -1,6 +1,6 @@
 // Datakilde til statistiksiden. Eneste sted, siden kender til Supabase.
 //
-// Ved flytning til Azure erstattes de to funktioner af kald til API'et,
+// Ved flytning til Azure erstattes funktionerne af kald til API'et,
 // som tjekker e-mailen fra Microsoft-loginet. Adgangen skal altid
 // håndhæves dér, hvor data ligger. Her i browseren er den kun kosmetisk.
 import { supabase } from "./supabase.js";
@@ -25,4 +25,16 @@ export async function loadWorkloadLog() {
     .limit(1000);
   if (error) throw error;
   return data.reverse();
+}
+
+// Optællinger kl. 9 og 12:15 med antal personer pr. indbakke, uden navne
+// (supabase/inbox_snapshots.sql)
+export async function loadInboxSnapshots() {
+  const { data, error } = await supabase
+    .from("inbox_snapshots")
+    .select("log_date, slot, email_counts, staffing, counted")
+    .order("log_date", { ascending: false })
+    .limit(1000);
+  if (error) throw error;
+  return data;
 }
