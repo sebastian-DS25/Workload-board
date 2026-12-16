@@ -2,7 +2,7 @@
   --surface: #ffffff; --page: #f1f5f9; --text: #0f172a; --muted: #475569;
   --border: #cbd5e1; --grid: #e2e8f0;
   --series: #2563eb; --level-1: #15803d; --level-2: #f59e0b; --level-3: #dc2626;
-  min-height: 100vh; box-sizing: border-box; padding: 20px clamp(12px, 3vw, 40px) 40px;
+  box-sizing: border-box; padding: 20px clamp(12px, 3vw, 40px) 40px;
   background: var(--page); color: var(--text);
   font-family: 'DM Sans', 'Segoe UI', sans-serif; font-size: 14px;
 }

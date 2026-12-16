@@ -24,6 +24,9 @@ jobs:
         with:
           node-version: 22
 
+      # Azure-versionen virker ikke på GitHub Pages og må ikke udgives her
+      - run: test -f src/lib/supabase.js
+
       - run: npm install
       - run: npm run build
         env:

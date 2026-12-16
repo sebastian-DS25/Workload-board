@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { PEOPLE, CATEGORIES, CATEGORY_COLORS } from "./lib/constants.js";
-import { initAssignments, initComments, initEmailCounts, initOooStatus } from "./lib/boardState.js";
+import { initAssignments, initComments, initEmailCounts, initOooStatus, initPlannedOoo } from "./lib/boardState.js";
 import { getAccessMode } from "./lib/access.js";
 import {
   loadBoard,
@@ -10,7 +10,17 @@ import {
   subscribeBoard,
 } from "./lib/boardStorage.js";
 import { canViewStats } from "./lib/statsStorage.js";
+import {
+  addPeriod, awayOn, formatDay, nextCoordinator, nextWorkday, plannedPeriod,
+  todayInCopenhagen, uncoveredInboxes,
+} from "./lib/absence.js";
+import AbsenceDialog from "./AbsenceDialog.jsx";
+import CommentField from "./CommentField.jsx";
 import StatsPage from "./StatsPage.jsx";
+import "./board.css";
+
+// "MiddleEast" -> "Middle East", så navnet kan brydes pænt
+const categoryLabel = cat => cat.replace(/([a-z])([A-Z])/, "$1 $2");
 
 export default function App() {
   const { canEdit } = getAccessMode();
@@ -18,6 +28,9 @@ export default function App() {
   const [comments, setComments] = useState(null);
   const [emailCounts, setEmailCounts] = useState({});
   const [oooStatus, setOooStatus] = useState({});
+  const [plannedOoo, setPlannedOoo] = useState({});
+  // null = lukket, ellers { person } med den person, der er valgt på forhånd
+  const [absenceDialog, setAbsenceDialog] = useState(null);
   const [coordinator, setCoordinator] = useState(PEOPLE[0]);
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState(null);
@@ -52,9 +65,6 @@ export default function App() {
     toastBg: "#22c55e",
     badgeBg: "#1e293b",
     badgeText: "#94a3b8",
-    oooBg: "rgba(100,116,139,0.12)",
-    rowAlt: "rgba(255,255,255,0.015)",
-    rowHover: "rgba(255,255,255,0.03)",
     footerText: "#475569",
     warningBg: "#fef3c720",
     warningBorder: "#f59e0b40",
@@ -80,9 +90,6 @@ export default function App() {
     toastBg: "#22c55e",
     badgeBg: "#f1f5f9",
     badgeText: "#334155",
-    oooBg: "rgba(100,116,139,0.08)",
-    rowAlt: "rgba(0,0,0,0.015)",
-    rowHover: "rgba(0,0,0,0.03)",
     footerText: "#64748b",
     warningBg: "#fef9c3",
     warningBorder: "#fde047",
@@ -109,6 +116,7 @@ export default function App() {
     if (meta.comments) setComments(merge("comments", initComments(), meta.comments));
     if (meta.emailCounts) setEmailCounts(merge("emailCounts", initEmailCounts(), meta.emailCounts));
     if (meta.oooStatus) setOooStatus(merge("oooStatus", initOooStatus(), meta.oooStatus));
+    if (meta.plannedOoo) setPlannedOoo(merge("plannedOoo", initPlannedOoo(), meta.plannedOoo));
     if (meta.workloadColor && !isLocal("workloadColor")) setWorkloadColor(meta.workloadColor);
     if (meta.coordinator && !isLocal("coordinator")) setCoordinator(meta.coordinator);
   }, [isLocal]);
@@ -226,12 +234,29 @@ export default function App() {
     else if (field === "comments") showToast("Saved ✓");
   }
 
+  const today = todayInCopenhagen();
+  const away = awayOn(today, oooStatus, plannedOoo);
+
   async function toggleOoo(person) {
     if (!canEdit) return;
+    // Planlagt fravær slås til og fra af datoerne, så ret dem i stedet
+    if (!oooStatus[person] && away[person]) {
+      setAbsenceDialog({ person });
+      return;
+    }
     const before = Boolean(oooStatus[person]);
     setOooStatus(prev => ({ ...prev, [person]: !before }));
     const ok = await persist(`oooStatus:${person}`, () => saveMetaEntry("oooStatus", person, !before));
     if (!ok) setOooStatus(prev => ({ ...prev, [person]: before }));
+  }
+
+  async function savePlanned(person, periods) {
+    if (!canEdit) return false;
+    const before = plannedOoo[person] || [];
+    setPlannedOoo(prev => ({ ...prev, [person]: periods }));
+    const ok = await persist(`plannedOoo:${person}`, () => saveMetaEntry("plannedOoo", person, periods));
+    if (!ok) setPlannedOoo(prev => ({ ...prev, [person]: before }));
+    return ok;
   }
 
   async function cycleWorkload() {
@@ -257,18 +282,15 @@ export default function App() {
   async function passCoordinator() {
     if (!canEdit) return;
     const before = coordinator;
-    const index = PEOPLE.indexOf(before);
-    for (let i = 1; i <= PEOPLE.length; i++) {
-      const next = PEOPLE[(index + i) % PEOPLE.length];
-      if (!oooStatus[next]) {
-        setCoordinator(next);
-        const ok = await persist("coordinator", () => saveMeta({ coordinator: next }));
-        if (ok) showToast(`⭐ Coordinator passed to ${next}`);
-        else setCoordinator(before);
-        return;
-      }
+    const next = nextCoordinator(before, away);
+    if (away[next]) {
+      showToast("Everyone is OOO!");
+      return;
     }
-    showToast("Everyone is OOO!");
+    setCoordinator(next);
+    const ok = await persist("coordinator", () => saveMeta({ coordinator: next }));
+    if (ok) showToast(`⭐ Coordinator passed to ${next}`);
+    else setCoordinator(before);
   }
 
   async function resetBoard() {
@@ -285,7 +307,7 @@ export default function App() {
   }
 
   function getColumnCount(cat) {
-    return PEOPLE.filter(p => assignments?.[p]?.[cat]).length;
+    return PEOPLE.filter(p => assignments?.[p]?.[cat] && !away[p]).length;
   }
 
   function getRowCount(person) {
@@ -306,6 +328,9 @@ export default function App() {
 
   // Kun de rigtige kategorier tælles med, ikke ticketFiltering
   const totalEmails = CATEGORIES.reduce((sum, cat) => sum + (emailCounts[cat] || 0), 0);
+  const uncovered = uncoveredInboxes(assignments, emailCounts, away);
+  const nextDay = nextWorkday(today);
+  const upcomingCoordinator = nextCoordinator(coordinator, awayOn(nextDay, oooStatus, plannedOoo));
   const ticketFilteringDone = emailCounts.ticketFiltering === 1;
 
   const btn = {
@@ -317,11 +342,10 @@ export default function App() {
   const gridLine = darkMode ? "rgba(148,163,184,0.03)" : "rgba(0,0,0,0.03)";
 
   return (
-    <div style={{
-      minHeight: "100vh",
+    <div className={`board ${darkMode ? "dark" : "light"}`} style={{
       background: t.pageBg,
       fontFamily: "'DM Sans', 'Segoe UI', sans-serif",
-      padding: "10px", height: "100vh", display: "flex", flexDirection: "column",
+      padding: "10px", display: "flex", flexDirection: "column",
       position: "relative",
       boxSizing: "border-box",
       width: "100%",
@@ -342,7 +366,7 @@ export default function App() {
         }}>{toast}</div>
       )}
 
-      <div style={{ position: "relative", zIndex: 1, maxWidth: "100%", margin: "0 auto", width: "100%", flex: 1, display: "flex", flexDirection: "column" }}>
+      <div style={{ position: "relative", zIndex: 1, maxWidth: "100%", margin: "0 auto", width: "100%", flex: "1 0 auto", display: "flex", flexDirection: "column" }}>
 
         <div style={{ marginBottom: 10 }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
@@ -365,6 +389,9 @@ export default function App() {
                   ⭐ Pass Coord
                 </div>
               )}
+              <span style={{ color: t.textMuted, fontSize: 14 }}>
+                Next ({formatDay(nextDay, { weekday: "short" })}): <strong style={{ color: t.text }}>{upcomingCoordinator}</strong>
+              </span>
               <div
                 onClick={toggleTicketFiltering}
                 title={ticketFilteringDone ? "Ticket filtering is done – click to undo" : "Click when ticket filtering is done"}
@@ -392,6 +419,13 @@ export default function App() {
                   {totalEmails} emails
                 </span>
               </div>
+              <button
+                type="button"
+                onClick={() => setAbsenceDialog({ person: "" })}
+                style={{ ...btn, fontFamily: "inherit", background: t.badgeBg, border: `1px solid ${t.border}`, color: t.badgeText }}
+              >
+                ✈️ Absence
+              </button>
               {statsAllowed && (
                 <button
                   type="button"
@@ -421,34 +455,45 @@ export default function App() {
           </div>
         </div>
 
+        {uncovered.length > 0 && (
+          <div className="board-alert" role="status">
+            <strong>⚠️ Nobody available:</strong>
+            {uncovered.map(({ cat, emails, assigned }) => (
+              <span key={cat}>
+                <strong>{categoryLabel(cat)}</strong> has {emails} email{emails === 1 ? "" : "s"}
+                {assigned.length > 0 && ` (${assigned.join(", ")} ${assigned.length === 1 ? "is" : "are"} OOO)`}
+              </span>
+            ))}
+          </div>
+        )}
+
         <div style={{
           background: t.tableBg,
-          borderRadius: 16, flex: 1, display: "flex", flexDirection: "column",
+          borderRadius: 16, flex: "1 0 auto", display: "flex", flexDirection: "column",
           border: `1px solid ${t.border}`,
           overflow: "hidden",
           boxShadow: darkMode ? "0 24px 80px rgba(0,0,0,0.5)" : "0 4px 32px rgba(0,0,0,0.08)",
         }}>
-          <div style={{ overflowX: "hidden", flex: 1 }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed", height: "100%" }}>
+          <div className="board-scroll">
+            <table className="board-table">
               <thead>
                 <tr style={{ background: t.tableHeader }}>
-                  <th style={{
+                  <th className="name col-name" style={{
                     padding: "8px 10px", textAlign: "left", color: t.textMuted,
                     fontSize: 11, letterSpacing: 2, textTransform: "uppercase", fontWeight: 600,
-                    borderBottom: `1px solid ${t.border}`, width: "11%",
+                    borderBottom: `1px solid ${t.border}`,
                   }}>Team Member</th>
                   {CATEGORIES.map(cat => {
                     const col = CATEGORY_COLORS[cat];
                     const count = getColumnCount(cat);
                     return (
-                      <th key={cat} style={{ padding: "6px 2px", textAlign: "center", borderBottom: `1px solid ${t.border}` }}>
+                      <th key={cat} className={uncovered.some(inbox => inbox.cat === cat) ? "uncovered" : undefined} style={{ padding: "6px 2px", textAlign: "center", borderBottom: `1px solid ${t.border}` }}>
                         <div style={{ display: "inline-flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
-                          <span style={{
-                            fontSize: "clamp(10px, 0.85vw, 18px)",
+                          <span className="category" style={{
                             fontWeight: 700, letterSpacing: 0, textTransform: "uppercase",
-                            color: col.accent, wordBreak: "break-word",
+                            color: col.accent,
                           }}>
-                            {cat}
+                            {categoryLabel(cat)}
                           </span>
                           <input
                             type="number"
@@ -482,35 +527,30 @@ export default function App() {
                       </th>
                     );
                   })}
-                  <th style={{
+                  <th className="col-comment" style={{
                     padding: "8px 8px", textAlign: "left", color: t.textMuted,
                     fontSize: 11, letterSpacing: 2, textTransform: "uppercase", fontWeight: 600,
-                    borderBottom: `1px solid ${t.border}`, width: "16%",
+                    borderBottom: `1px solid ${t.border}`,
                   }}>Comment</th>
-                  <th style={{
+                  <th className="col-ooo" style={{
                     padding: "8px 4px", textAlign: "center", color: t.textFaint,
                     fontSize: 10, letterSpacing: 1.5, textTransform: "uppercase", fontWeight: 600,
-                    borderBottom: `1px solid ${t.border}`, width: "4%",
+                    borderBottom: `1px solid ${t.border}`,
                   }}>OOO</th>
                 </tr>
               </thead>
               <tbody>
                 {PEOPLE.map((person, pi) => {
-                  const isOoo = oooStatus[person] ?? false;
+                  const isOoo = away[person];
+                  const period = plannedPeriod(plannedOoo, person, today);
                   const isCoord = coordinator === person;
                   const hue = (pi * 43) % 360;
                   return (
                     <tr
                       key={person}
-                      style={{
-                        background: isCoord
-                          ? darkMode ? "rgba(59,130,246,0.08)" : "rgba(59,130,246,0.05)"
-                          : isOoo ? t.oooBg
-                          : pi % 2 === 0 ? "transparent" : t.rowAlt,
-                        opacity: isOoo ? 0.6 : 1,
-                      }}
+                      className={isOoo ? "away" : isCoord ? "coordinator" : undefined}
                     >
-                      <td style={{ padding: "10px 12px", borderBottom: `1px solid ${t.borderLight}`, verticalAlign: "middle" }}>
+                      <td className="name" style={{ padding: "8px 10px", borderBottom: `1px solid ${t.borderLight}`, verticalAlign: "middle" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                           <div style={{
                             width: 30, height: 30, borderRadius: "50%",
@@ -521,7 +561,7 @@ export default function App() {
                             display: "flex", alignItems: "center", justifyContent: "center",
                             fontSize: 11, fontWeight: 700, color: "#fff", flexShrink: 0,
                             boxShadow: isCoord ? "0 0 8px #3b82f680" : "none",
-                          }}>{person[0]}</div>
+                          }}>{isOoo ? "✈️" : person[0]}</div>
                           <span style={{ color: t.text, fontWeight: 600, fontSize: 15 }}>{person}</span>
                           {isCoord && (
                             <span style={{
@@ -532,11 +572,9 @@ export default function App() {
                             }}>⭐ Coord</span>
                           )}
                           {isOoo && (
-                            <span style={{
-                              fontSize: 9, fontWeight: 700, letterSpacing: 0.5,
-                              color: t.textFaint, background: t.border,
-                              padding: "2px 5px", borderRadius: 4, textTransform: "uppercase",
-                            }}>OOO</span>
+                            <span className="away-label">
+                              OUT OF OFFICE{period && <><br />until {formatDay(period.to)}</>}
+                            </span>
                           )}
                         </div>
                       </td>
@@ -548,6 +586,7 @@ export default function App() {
                         return (
                           <td key={cat} style={{ padding: "6px 4px", textAlign: "center", borderBottom: `1px solid ${t.borderLight}` }}>
                             <button
+                              className={`cell ${active ? "assigned" : ""}`}
                               onClick={() => toggle(person, cat)}
                               onMouseEnter={() => setHoveredCell(key)}
                               onMouseLeave={() => setHoveredCell(null)}
@@ -580,28 +619,19 @@ export default function App() {
                         );
                       })}
                       <td style={{ padding: "10px 12px", borderBottom: `1px solid ${t.borderLight}`, verticalAlign: "middle" }}>
-                        <textarea
+                        <CommentField
                           value={comments[person] || ""}
-                          onChange={e => updateComment(person, e.target.value)}
-                          onBlur={e => saveField("comments", person, e.target.value)}
-                          readOnly={!canEdit}
-                          placeholder={canEdit ? "Add a note…" : "—"}
-                          rows={1}
-                          style={{
-                            width: "100%", resize: canEdit ? "vertical" : "none",
-                            background: comments[person] ? t.commentBg : "transparent",
-                            border: `1px solid ${comments[person] ? "#3b82f6" : t.border}`,
-                            borderRadius: 8, color: t.text, fontSize: 12, fontFamily: "inherit",
-                            padding: "8px 10px", outline: "none", lineHeight: 1.4,
-                            cursor: canEdit ? "text" : "default",
-                          }}
+                          canEdit={canEdit}
+                          label={`Note for ${person}`}
+                          onChange={text => updateComment(person, text)}
+                          onSave={text => saveField("comments", person, text)}
                         />
                       </td>
                       <td style={{ padding: "6px 4px", textAlign: "center", borderBottom: `1px solid ${t.borderLight}` }}>
                         <button
                           onClick={() => toggleOoo(person)}
                           disabled={!canEdit}
-                          title={isOoo ? "Mark as available" : "Mark as out of office"}
+                          title={!isOoo ? "Mark as out of office" : oooStatus[person] ? "Mark as available" : "Change planned absence"}
                           style={{
                             background: isOoo ? "#ef444420" : "none",
                             border: isOoo ? "2px solid #ef4444" : `2px solid ${t.border}`,
@@ -638,7 +668,7 @@ export default function App() {
         </div>
 
         {(() => {
-          const unassigned = PEOPLE.filter(p => getRowCount(p) === 0);
+          const unassigned = PEOPLE.filter(p => getRowCount(p) === 0 && !away[p]);
           if (unassigned.length === 0) return null;
           return (
             <div style={{
@@ -653,11 +683,21 @@ export default function App() {
         })()}
       </div>
 
+      {absenceDialog && (
+        <AbsenceDialog
+          planned={plannedOoo}
+          today={today}
+          person={absenceDialog.person}
+          canEdit={canEdit}
+          onAdd={(person, period) => savePlanned(person, addPeriod(plannedOoo[person], period, today))}
+          onRemove={(person, period) => savePlanned(person, plannedOoo[person].filter(other => other !== period))}
+          onClose={() => setAbsenceDialog(null)}
+        />
+      )}
+
       <style>{`
         @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
         * { box-sizing: border-box; }
-        html, body { margin: 0; overflow-x: hidden; }
-        tbody tr:hover { background: ${t.rowHover} !important; }
         button:disabled { opacity: 0.7; }
         input[type=number] { -moz-appearance: textfield; }
         input[type=number]::-webkit-inner-spin-button,

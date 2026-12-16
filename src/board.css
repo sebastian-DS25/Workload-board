@@ -1,0 +1,77 @@
+/* Boardet fylder skærmen, men kan rulle, når der ikke er plads nok */
+html, body { margin: 0; }
+#root { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+#root > * { flex-shrink: 0; }
+#root > .board, #root > .stats-page { flex: 1; min-height: 0; overflow-y: auto; }
+
+.board {
+  --surface: #ffffff; --head: #f8fafc; --text: #0f172a; --muted: #475569; --border: #cbd5e1;
+  --away: #b91c1c; --away-row: #fee2e2; --away-stripe: #fecaca; --coord-row: #eff6ff;
+  --alert-bg: #fee2e2; --alert-text: #7f1d1d; --alert-border: #f87171;
+}
+.board.dark {
+  --surface: #1e293b; --head: #0f172a; --text: #e2e8f0; --muted: #a3b1c6; --border: #334155;
+  --away: #dc2626; --away-row: #3b2230; --away-stripe: #472636; --coord-row: #21304d;
+  --alert-bg: #451a1f; --alert-text: #fecaca; --alert-border: #b91c1c;
+}
+
+.board-alert {
+  display: flex; flex-wrap: wrap; gap: 4px 20px; margin-bottom: 10px; padding: 10px 16px;
+  border: 1px solid var(--alert-border); border-radius: 10px;
+  background: var(--alert-bg); color: var(--alert-text); font-size: 14px;
+}
+
+/* Tabellen: under ca. 1080 px ruller den sidelæns, og navnene bliver stående */
+.board-scroll { flex: 1 0 auto; overflow-x: auto; }
+.board-table { width: 100%; min-width: 1060px; height: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+.board-table .col-name { width: 150px; }
+.board-table .col-comment { width: 17%; }
+.board-table .col-ooo { width: 60px; }
+.board-table .name { position: sticky; left: 0; z-index: 1; background: var(--surface); }
+.board-table th.name { background: var(--head); }
+.board-table .category { font-size: clamp(11px, 0.85vw, 18px); line-height: 1.15; }
+.board-table tr.coordinator > td { background: var(--coord-row); }
+
+/* Fravær: hele rækken er rød og stribet, og boksene er dæmpet */
+.board-table tr.away > td { background: var(--away-row); }
+.board-table tr.away > td:not(.name) {
+  background: repeating-linear-gradient(135deg, var(--away-row) 0 10px, var(--away-stripe) 10px 20px);
+}
+.board-table tr.away > td.name { box-shadow: inset 5px 0 0 var(--away); }
+.board-table tr.away .cell:not(.assigned) { opacity: 0.35; }
+.away-label {
+  display: inline-block; padding: 3px 8px; border-radius: 5px; background: var(--away);
+  color: #fff; font-size: 11px; font-weight: 700; line-height: 1.3; white-space: nowrap;
+}
+.board-table tbody tr:hover > td { filter: brightness(1.06); }
+.board.light .board-table tbody tr:hover > td { filter: brightness(0.98); }
+th.uncovered { box-shadow: inset 0 0 0 2px var(--alert-border); background: var(--alert-bg); }
+
+.comment {
+  display: block; width: 100%; max-height: 120px; padding: 7px 10px; resize: none;
+  border: 1px solid var(--border); border-radius: 8px; background: transparent;
+  color: var(--text); font: 13px/1.4 inherit; font-family: inherit;
+}
+.comment.filled { border-color: #3b82f6; background: var(--head); }
+.comment::placeholder { color: var(--muted); }
+
+.absence-dialog {
+  width: min(620px, calc(100vw - 24px)); max-height: calc(100dvh - 40px); padding: 20px;
+  border: 1px solid var(--border); border-radius: 14px;
+  background: var(--surface); color: var(--text); font-size: 14px;
+}
+.absence-dialog::backdrop { background: rgba(2, 6, 23, 0.6); }
+.absence-dialog header { display: flex; align-items: center; justify-content: space-between; }
+.absence-dialog h2 { margin: 0; font-size: 18px; }
+.absence-dialog form { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 12px; align-items: end; margin: 18px 0; }
+.absence-dialog label { display: grid; gap: 5px; color: var(--muted); font-size: 13px; }
+.absence-dialog input, .absence-dialog select, .absence-dialog button {
+  min-height: 38px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--head); color: var(--text); font: inherit;
+}
+.board.dark .absence-dialog input { color-scheme: dark; }
+.absence-dialog button { font-weight: 600; cursor: pointer; }
+.absence-dialog button.primary { border-color: #2563eb; background: #2563eb; color: #fff; }
+.absence-dialog ul { margin: 0; padding: 0; list-style: none; }
+.absence-dialog li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--border); }
+.absence-dialog em { margin-left: 8px; padding: 2px 7px; border-radius: 5px; background: var(--away); color: #fff; font-size: 11px; font-style: normal; font-weight: 700; }

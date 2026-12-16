@@ -39,6 +39,7 @@ create table if not exists public.board_meta (
 alter table public.board_meta
   add column if not exists email_counts     jsonb    not null default '{}'::jsonb,
   add column if not exists ooo_status       jsonb    not null default '{}'::jsonb,
+  add column if not exists planned_ooo      jsonb    not null default '{}'::jsonb,
   add column if not exists workload_color   text     not null default '#ef4444',
   add column if not exists workload_level   smallint not null default 3,
   add column if not exists coordinator      text,

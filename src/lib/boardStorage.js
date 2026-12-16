@@ -4,9 +4,11 @@ import {
   initComments,
   initEmailCounts,
   initOooStatus,
+  initPlannedOoo,
   defaultBoardPayload,
   applyParsedState,
 } from "./boardState.js";
+import { awayOn, nextCoordinator } from "./absence.js";
 import { supabase, cloudEnabled } from "./supabase.js";
 
 export { cloudEnabled };
@@ -48,15 +50,6 @@ function getCurrentWorkdayInfo(now = new Date()) {
   };
 }
 
-function getNextCoordinator(current, oooStatus) {
-  const index = PEOPLE.indexOf(current);
-  for (let i = 1; i <= PEOPLE.length; i++) {
-    const next = PEOPLE[(index + i) % PEOPLE.length];
-    if (!oooStatus?.[next]) return next;
-  }
-  return current;
-}
-
 // ------------------------------------------------------------
 // Workload-logning
 // ------------------------------------------------------------
@@ -69,7 +62,7 @@ const LEVEL_FROM_COLOR = { "#22c55e": 1, "#f59e0b": 2, "#ef4444": 3 };
 // værdierne hører til den dag der afsluttes - ikke til i dag.
 // Fejler aldrig udadtil: en mislykket log må ikke kunne
 // blokere, at boardet loader om morgenen.
-async function logWorkloadForDate(logDate, color, counts, ooo) {
+async function logWorkloadForDate(logDate, color, counts, ooo, planned) {
   if (!supabase || !logDate) return;
 
   // Log aldrig weekender - der arbejdes ikke
@@ -83,9 +76,9 @@ async function logWorkloadForDate(logDate, color, counts, ooo) {
   // Kun rigtige kategorier: emailCounts rummer også ticketFiltering-flaget
   const total = CATEGORIES.reduce((sum, cat) => sum + (emailCounts[cat] || 0), 0);
 
-  // Bemanding: alle der IKKE er markeret out of office
-  const oooStatus = ooo || {};
-  const oooNames = PEOPLE.filter(p => oooStatus[p]);
+  // Bemanding: alle der hverken er markeret eller planlagt fraværende
+  const away = awayOn(logDate, ooo, planned);
+  const oooNames = PEOPLE.filter(p => away[p]);
 
   // Gennem en databasefunktion, fordi de fleste brugere ikke har
   // adgang til selve loggen (se supabase/stats_access.sql)
@@ -123,7 +116,7 @@ export async function loadBoard() {
     supabase.from("assignments").select("person, category, active"),
     supabase
       .from("board_meta")
-      .select("title, comments, email_counts, ooo_status, workload_color, coordinator, coordinator_date")
+      .select("title, comments, email_counts, ooo_status, planned_ooo, workload_color, coordinator, coordinator_date")
       .eq("id", META_ID)
       .maybeSingle(),
   ]);
@@ -136,6 +129,7 @@ export async function loadBoard() {
   isWeekday,
 } = getCurrentWorkdayInfo();
   const oooStatus = metaRes.data?.ooo_status || {};
+  const plannedOoo = { ...initPlannedOoo(), ...(metaRes.data?.planned_ooo || {}) };
   let coordinator = metaRes.data?.coordinator ?? PEOPLE[0];
   let coordinatorDate = metaRes.data?.coordinator_date ?? "";
   let assignments = rowsToAssignments(assignmentsRes.data);
@@ -151,10 +145,11 @@ export async function loadBoard() {
       coordinatorDate,
       metaRes.data?.workload_color,
       metaRes.data?.email_counts,
-      metaRes.data?.ooo_status
+      metaRes.data?.ooo_status,
+      plannedOoo
     );
 
-    coordinator = getNextCoordinator(coordinator, oooStatus);
+    coordinator = nextCoordinator(coordinator, awayOn(today, oooStatus, plannedOoo));
     coordinatorDate = today;
 
     // Reset all assignments to false
@@ -191,6 +186,7 @@ export async function loadBoard() {
     comments: { ...initComments(), ...(metaRes.data?.comments || {}) },
     emailCounts,
     oooStatus,
+    plannedOoo,
     workloadColor: metaRes.data?.workload_color ?? "#ef4444",
     coordinator,
   };
@@ -219,6 +215,7 @@ const META_COLUMNS = {
   comments: "comments",
   emailCounts: "email_counts",
   oooStatus: "ooo_status",
+  plannedOoo: "planned_ooo",
   workloadColor: "workload_color",
   coordinator: "coordinator",
 };
@@ -252,7 +249,7 @@ export function saveMeta(patch) {
   });
 }
 
-// Gemmer én værdi i comments, emailCounts eller oooStatus. Henter den
+// Gemmer én værdi i comments, emailCounts, oooStatus eller plannedOoo. Henter den
 // nyeste version først, så kollegers ændringer ikke overskrives.
 export function saveMetaEntry(field, key, value) {
   return enqueueMeta(async () => {
@@ -299,6 +296,7 @@ export function subscribeBoard({ onAssignmentChange, onMetaChange }) {
           comments: meta.comments,
           emailCounts: meta.email_counts,
           oooStatus: meta.ooo_status,
+          plannedOoo: meta.planned_ooo,
           workloadColor: meta.workload_color,
           coordinator: meta.coordinator,
         });

@@ -31,6 +31,13 @@ export function initOooStatus() {
   }, {});
 }
 
+export function initPlannedOoo() {
+  return PEOPLE.reduce((acc, person) => {
+    acc[person] = [];
+    return acc;
+  }, {});
+}
+
 export function defaultBoardPayload() {
   return {
     assignments: initAssignments(),
@@ -48,6 +55,7 @@ export function applyParsedState(parsed) {
     comments: { ...initComments(), ...(parsed?.comments || {}) },
     emailCounts: { ...initEmailCounts(), ...(parsed?.emailCounts || {}) },
     oooStatus: { ...initOooStatus(), ...(parsed?.oooStatus || {}) },
+    plannedOoo: { ...initPlannedOoo(), ...(parsed?.plannedOoo || {}) },
     coordinator: parsed?.coordinator ?? null,
     lastReset: parsed?.lastReset ?? null,
   };
