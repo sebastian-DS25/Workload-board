@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { loadInboxSnapshots, loadWorkloadLog } from "./lib/statsStorage.js";
 import {
-  emailTotal, emailsByInbox, filterByDays, groupByPeriod, redShareByStaffing, summarize,
+  emailTotal, emailsByInbox, filterByDays, groupByPeriod, redShareByStaffing, spreadSummary, summarize,
 } from "./lib/stats.js";
 import StaffingCard from "./StaffingCard.jsx";
 import "./stats.css";
@@ -165,6 +165,7 @@ export default function StatsPage({ darkMode, onBack }) {
         today={today}
         error={snapshotError}
       />
+      <SpreadCard rows={snapshots && filterByDays(snapshots, range.days, today)} />
 
       {error && <p role="alert">Could not load the statistics. Go back and try again.</p>}
       {!error && !data && <p>Loading…</p>}
@@ -263,5 +264,58 @@ function Charts({ rows, summary, periods, inboxes, staffing, unit }) {
         </div>
       </details>
     </>
+  );
+}
+
+const prettyInbox = name => name.replace(/([a-z])([A-Z])/g, "$1 $2");
+const bySlot = (slots, field) =>
+  `9:00: ${round(slots.morning[field])} · 12:15: ${round(slots.midday[field])}`;
+
+function SpreadCard({ rows }) {
+  if (!rows) return null;
+  const s = spreadSummary(rows);
+  return (
+    <Card
+      title="How spread out are we?"
+      note="Based on the ticks on the board at the 9:00 and 12:15 counts. Counts only, no names. A tick shows where someone is assigned, not what they actually work on. Own is not counted as an inbox."
+    >
+      {s.counts === 0 ? (
+        <p>No counts with this information yet. Collected from 18 Dec 2026.</p>
+      ) : (
+        <>
+          <div className="stats-tiles">
+            <Tile label="Inboxes per person" value={round(s.avgInboxes)} note={bySlot(s.slots, "avgInboxes")} />
+            <Tile label="In Own" value={`${round(s.own)} of ${round(s.people)}`} note={bySlot(s.slots, "own")} />
+            <Tile label="Own + an inbox" value={`${round(s.ownAndInbox)} of ${round(s.people)}`} note={bySlot(s.slots, "ownAndInbox")} />
+          </div>
+
+          <h3>How many inboxes does each person have?</h3>
+          <p className="stats-note">Average number of people per count</p>
+          <BarChart
+            max={Math.max(...s.perPerson.map(row => row.value), 0)}
+            rows={s.perPerson.map(row => ({
+              key: row.key,
+              label: `${row.key} ${row.key === "1" ? "inbox" : "inboxes"}`,
+              value: row.value,
+              display: `${round(row.value)} people`,
+            }))}
+          />
+
+          <h3>How spread out are the people on each inbox?</h3>
+          <p className="stats-note">Higher number = the people on this inbox are also on other inboxes</p>
+          <BarChart
+            max={Math.max(...s.byInbox.map(row => row.value), 0)}
+            rows={s.byInbox.map(row => ({
+              key: row.name,
+              label: prettyInbox(row.name),
+              value: row.value,
+              display: `${round(row.value)} inboxes each`,
+            }))}
+          />
+
+          <p className="stats-note">Based on {plural(s.counts, "count")} since {s.since}.</p>
+        </>
+      )}
+    </Card>
   );
 }

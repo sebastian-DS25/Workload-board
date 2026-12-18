@@ -112,3 +112,39 @@ export function redShareByStaffing(rows) {
     .sort(([a], [b]) => b - a)
     .map(([staff, { days, red }]) => ({ staff, days, red, share: (100 * red) / days }));
 }
+
+// Hvor spredt er holdet? Ud fra optællingernes fordeling (uden navne).
+export function spreadSummary(rows) {
+  const withSpread = rows.filter(row => row.spread && row.spread.people > 0);
+  const avgOf = (list, pick) => average(list.map(pick).map(Number).filter(v => !Number.isNaN(v)));
+  const figures = list => ({
+    avgInboxes: avgOf(list, row => row.spread.avgInboxes),
+    people: avgOf(list, row => row.spread.people),
+    own: avgOf(list, row => row.spread.own),
+    ownAndInbox: avgOf(list, row => row.spread.ownAndInbox),
+  });
+  const inboxNames = [...new Set(withSpread.flatMap(row => Object.keys(row.spread.spreadByInbox || {})))];
+
+  return {
+    counts: withSpread.length,
+    since: withSpread[0]?.log_date ?? null,
+    ...figures(withSpread),
+    slots: {
+      morning: figures(withSpread.filter(row => row.slot === "morning")),
+      midday: figures(withSpread.filter(row => row.slot === "midday")),
+    },
+    perPerson: ["0", "1", "2", "3+"].map(key => ({
+      key,
+      value: avgOf(withSpread, row => row.spread.inboxesPerPerson?.[key] ?? 0) || 0,
+    })),
+    byInbox: inboxNames
+      .map(name => ({
+        name,
+        value: average(withSpread
+          .map(row => row.spread.spreadByInbox?.[name])
+          .filter(v => v != null)
+          .map(Number)) || 0,
+      }))
+      .sort((a, b) => b.value - a.value),
+  };
+}

@@ -315,7 +315,7 @@ def get_inbox_snapshots(request: Request):
     with connect() as conn:
         return conn.execute(
             """
-            SELECT log_date, slot, email_counts, staffing, counted
+            SELECT log_date, slot, email_counts, staffing, counted, spread
             FROM inbox_snapshots ORDER BY log_date
             """
         ).fetchall()
