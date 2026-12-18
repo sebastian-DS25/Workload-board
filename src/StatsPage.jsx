@@ -283,6 +283,7 @@ function SpreadCard({ rows }) {
         <p>No counts with this information yet. Collected from 18 Dec 2026.</p>
       ) : (
         <>
+          <p className="stats-note">Based on {plural(s.counts, "count")} since {s.since}.</p>
           <div className="stats-tiles">
             <Tile label="Inboxes per person" value={round(s.avgInboxes)} note={bySlot(s.slots, "avgInboxes")} />
             <Tile label="In Own" value={`${round(s.own)} of ${round(s.people)}`} note={bySlot(s.slots, "own")} />
@@ -297,7 +298,7 @@ function SpreadCard({ rows }) {
               key: row.key,
               label: `${row.key} ${row.key === "1" ? "inbox" : "inboxes"}`,
               value: row.value,
-              display: `${round(row.value)} people`,
+              display: `${round(row.value)} ${row.value === 1 ? "person" : "people"}`,
             }))}
           />
 
@@ -312,8 +313,6 @@ function SpreadCard({ rows }) {
               display: `${round(row.value)} inboxes each`,
             }))}
           />
-
-          <p className="stats-note">Based on {plural(s.counts, "count")} since {s.since}.</p>
         </>
       )}
     </Card>
